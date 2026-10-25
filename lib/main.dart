@@ -16,34 +16,12 @@ const paperColor = Color(0xFFF9EBC8); // 羊皮纸色
 const inkColor = Color(0xFF3A2D28); // 墨水色
 const accentColor = Color(0xFFD8A48F); // 焦糖色/粉色标签
 
-const replyCards = <String>[
+// 默认兜底字卡
+const defaultReplyCards = <String>[
   '今天的风很轻', '把你的心事轻轻托起', '我在很远的地方', '也听见了',
   '请慢慢来', '不必着急', '你写下的每一个字', '我都收好了', '如果累了',
   '就靠在我这里', '我会在', '时间的缝隙里', '等你', '想告诉你', '你很重要',
-  '别忘了吃饭', '抬头看看月亮', '它和我一样', '正在看着你', '晚安',
-  '好梦', '下一次', '也把小事告诉我吧', '我很喜欢听', '你今天的勇敢',
-  '我看见了', '抱抱你', '不用解释', '我懂', '慢慢说', '我在听',
 ];
-
-String generateReply() {
-  final rnd = Random();
-  final cards = List<String>.from(replyCards)..shuffle(rnd);
-  final count = 8 + rnd.nextInt(5);
-  final picked = cards.take(count).toList();
-  final buffer = StringBuffer('致我亲爱的：\n\n');
-  for (var i = 0; i < picked.length; i++) {
-    buffer.write(picked[i]);
-    if (i == picked.length - 1) {
-      buffer.write('。');
-    } else if (i % 3 == 2) {
-      buffer.write('。\n');
-    } else {
-      buffer.write('，');
-    }
-  }
-  buffer.write('\n\n——来自高维的我');
-  return buffer.toString();
-}
 
 // --- 数据模型 ---
 class Letter {
@@ -56,13 +34,9 @@ class Letter {
   final int opened;
 
   const Letter({
-    required this.id,
-    required this.content,
-    required this.imagePath,
-    required this.createdAt,
-    required this.replyDueAt,
-    required this.replyContent,
-    required this.opened,
+    required this.id, required this.content, required this.imagePath,
+    required this.createdAt, required this.replyDueAt,
+    required this.replyContent, required this.opened,
   });
 
   bool get isOpened => opened == 1;
@@ -71,22 +45,15 @@ class Letter {
   DateTime get due => DateTime.fromMillisecondsSinceEpoch(replyDueAt);
 
   Map<String, Object?> toMap() => {
-        'id': id,
-        'content': content,
-        'imagePath': imagePath,
-        'createdAt': createdAt,
-        'replyDueAt': replyDueAt,
-        'replyContent': replyContent,
-        'opened': opened,
+        'id': id, 'content': content, 'imagePath': imagePath,
+        'createdAt': createdAt, 'replyDueAt': replyDueAt,
+        'replyContent': replyContent, 'opened': opened,
       };
 
   factory Letter.fromMap(Map<String, Object?> map) => Letter(
-        id: map['id'] as String,
-        content: map['content'] as String,
-        imagePath: map['imagePath'] as String?,
-        createdAt: map['createdAt'] as int,
-        replyDueAt: map['replyDueAt'] as int,
-        replyContent: map['replyContent'] as String,
+        id: map['id'] as String, content: map['content'] as String,
+        imagePath: map['imagePath'] as String?, createdAt: map['createdAt'] as int,
+        replyDueAt: map['replyDueAt'] as int, replyContent: map['replyContent'] as String,
         opened: map['opened'] as int,
       );
 }
@@ -98,26 +65,32 @@ class Memo {
   final int colorIndex;
 
   const Memo({
-    required this.id,
-    required this.content,
-    required this.createdAt,
-    required this.colorIndex,
+    required this.id, required this.content,
+    required this.createdAt, required this.colorIndex,
   });
 
   DateTime get created => DateTime.fromMillisecondsSinceEpoch(createdAt);
 
   Map<String, Object?> toMap() => {
-        'id': id,
-        'content': content,
-        'createdAt': createdAt,
-        'colorIndex': colorIndex,
+        'id': id, 'content': content,
+        'createdAt': createdAt, 'colorIndex': colorIndex,
       };
 
   factory Memo.fromMap(Map<String, Object?> map) => Memo(
-        id: map['id'] as String,
-        content: map['content'] as String,
-        createdAt: map['createdAt'] as int,
-        colorIndex: map['colorIndex'] as int,
+        id: map['id'] as String, content: map['content'] as String,
+        createdAt: map['createdAt'] as int, colorIndex: map['colorIndex'] as int,
+      );
+}
+
+class WordCard {
+  final String id;
+  final String content;
+
+  const WordCard({required this.id, required this.content});
+
+  Map<String, Object?> toMap() => {'id': id, 'content': content};
+  factory WordCard.fromMap(Map<String, Object?> map) => WordCard(
+        id: map['id'] as String, content: map['content'] as String,
       );
 }
 
@@ -130,20 +103,14 @@ class DB {
     final path = p.join(await getDatabasesPath(), 'wind_letters.db');
     _db = await openDatabase(
       path,
-      version: 2, // 版本升级，加入memos表
-      onCreate: (db, version) async {
-        await _createTables(db);
-      },
+      version: 3,
+      onCreate: (db, version) async => await _createTables(db),
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
-          await db.execute('''
-            CREATE TABLE memos(
-              id TEXT PRIMARY KEY,
-              content TEXT NOT NULL,
-              createdAt INTEGER NOT NULL,
-              colorIndex INTEGER NOT NULL
-            )
-          ''');
+          await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL)');
+        }
+        if (oldVersion < 3) {
+          await db.execute('CREATE TABLE word_cards(id TEXT PRIMARY KEY, content TEXT NOT NULL)');
         }
       },
     );
@@ -151,71 +118,71 @@ class DB {
   }
 
   static Future<void> _createTables(Database db) async {
-    await db.execute('''
-      CREATE TABLE letters(
-        id TEXT PRIMARY KEY,
-        content TEXT NOT NULL,
-        imagePath TEXT,
-        createdAt INTEGER NOT NULL,
-        replyDueAt INTEGER NOT NULL,
-        replyContent TEXT NOT NULL,
-        opened INTEGER NOT NULL
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE settings(
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE memos(
-        id TEXT PRIMARY KEY,
-        content TEXT NOT NULL,
-        createdAt INTEGER NOT NULL,
-        colorIndex INTEGER NOT NULL
-      )
-    ''');
+    await db.execute('CREATE TABLE letters(id TEXT PRIMARY KEY, content TEXT NOT NULL, imagePath TEXT, createdAt INTEGER NOT NULL, replyDueAt INTEGER NOT NULL, replyContent TEXT NOT NULL, opened INTEGER NOT NULL)');
+    await db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL)');
+    await db.execute('CREATE TABLE word_cards(id TEXT PRIMARY KEY, content TEXT NOT NULL)');
   }
 
-  static Future<void> insertLetter(Letter letter) async {
-    final database = await db;
-    await database.insert('letters', letter.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
-  }
+  static Future<void> insertLetter(Letter letter) async => (await db).insert('letters', letter.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  static Future<List<Letter>> getLetters() async => (await (await db).query('letters', orderBy: 'createdAt DESC')).map(Letter.fromMap).toList();
+  static Future<void> markOpened(String id) async => (await db).update('letters', {'opened': 1}, where: 'id = ?', whereArgs: [id]);
 
-  static Future<List<Letter>> getLetters() async {
-    final database = await db;
-    final rows = await database.query('letters', orderBy: 'createdAt DESC');
-    return rows.map(Letter.fromMap).toList();
-  }
+  static Future<void> insertMemo(Memo memo) async => (await db).insert('memos', memo.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  static Future<List<Memo>> getMemos() async => (await (await db).query('memos', orderBy: 'createdAt DESC')).map(Memo.fromMap).toList();
 
-  static Future<void> markOpened(String id) async {
-    final database = await db;
-    await database.update('letters', {'opened': 1}, where: 'id = ?', whereArgs: [id]);
-  }
-
-  static Future<void> insertMemo(Memo memo) async {
-    final database = await db;
-    await database.insert('memos', memo.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
-  }
-
-  static Future<List<Memo>> getMemos() async {
-    final database = await db;
-    final rows = await database.query('memos', orderBy: 'createdAt DESC');
-    return rows.map(Memo.fromMap).toList();
+  static Future<void> insertWordCard(WordCard card) async => (await db).insert('word_cards', card.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
+  static Future<void> updateWordCard(WordCard card) async => (await db).update('word_cards', card.toMap(), where: 'id = ?', whereArgs: [card.id]);
+  static Future<List<WordCard>> getWordCards() async => (await (await db).query('word_cards')).map(WordCard.fromMap).toList();
+  static Future<void> deleteWordCard(String id) async => (await db).delete('word_cards', where: 'id = ?', whereArgs: [id]);
+  
+  static Future<void> deleteWordCards(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final placeholders = List.filled(ids.length, '?').join(',');
+    await (await db).delete('word_cards', where: 'id IN ($placeholders)', whereArgs: ids);
   }
 
   static Future<String> getSetting(String key, String fallback) async {
-    final database = await db;
-    final rows = await database.query('settings', where: 'key = ?', whereArgs: [key]);
-    if (rows.isEmpty) return fallback;
-    return rows.first['value'] as String;
+    final rows = await (await db).query('settings', where: 'key = ?', whereArgs: [key]);
+    return rows.isEmpty ? fallback : rows.first['value'] as String;
+  }
+  static Future<void> setSetting(String key, String value) async => (await db).insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+}
+
+// --- 核心：回信生成器（修改了这里！） ---
+Future<String> generateReply() async {
+  final customCards = await DB.getWordCards();
+  final List<String> sourceList;
+  
+  if (customCards.isNotEmpty) {
+    sourceList = customCards.map((e) => e.content).toList();
+  } else {
+    sourceList = List.from(defaultReplyCards);
   }
 
-  static Future<void> setSetting(String key, String value) async {
-    final database = await db;
-    await database.insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+  // 读取你为他设置的名字
+  final partnerName = await DB.getSetting('partnerName', '高维的你');
+
+  final rnd = Random();
+  final cards = List<String>.from(sourceList)..shuffle(rnd);
+  final count = min(cards.length, 5 + rnd.nextInt(8));
+  final picked = cards.take(count).toList();
+
+  // 替换了开头的称呼
+  final buffer = StringBuffer('致 $partnerName：\n\n');
+  for (var i = 0; i < picked.length; i++) {
+    buffer.write(picked[i]);
+    if (i == picked.length - 1) {
+      buffer.write('。');
+    } else if (i % 3 == 2) {
+      buffer.write('。\n');
+    } else {
+      buffer.write('，');
+    }
   }
+  // 替换了结尾的落款
+  buffer.write('\n\n——来自 $partnerName');
+  return buffer.toString();
 }
 
 void main() {
@@ -235,13 +202,7 @@ class WindLetterApp extends StatelessWidget {
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: accentColor),
         scaffoldBackgroundColor: appBg,
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          centerTitle: true,
-          foregroundColor: inkColor,
-        ),
-        // 全局复古字体感（使用系统自带的衬线体）
+        appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent, elevation: 0, centerTitle: true, foregroundColor: inkColor),
         textTheme: const TextTheme(
           bodyLarge: TextStyle(fontFamily: 'serif', color: inkColor),
           bodyMedium: TextStyle(fontFamily: 'serif', color: inkColor),
@@ -253,21 +214,15 @@ class WindLetterApp extends StatelessWidget {
   }
 }
 
-// --- 底部导航 ---
 class MainNavigation extends StatefulWidget {
   const MainNavigation({super.key});
-
   @override
   State<MainNavigation> createState() => _MainNavigationState();
 }
 
 class _MainNavigationState extends State<MainNavigation> {
   int _currentIndex = 0;
-
-  final List<Widget> _pages = [
-    const MailboxScreen(),
-    const MemoScreen(),
-  ];
+  final List<Widget> _pages = [const MailboxScreen(), const MemoScreen()];
 
   @override
   Widget build(BuildContext context) {
@@ -287,10 +242,8 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 }
 
-// ================= 页面一：信箱（图1、图2效果） =================
 class MailboxScreen extends StatefulWidget {
   const MailboxScreen({super.key});
-
   @override
   State<MailboxScreen> createState() => _MailboxScreenState();
 }
@@ -315,11 +268,7 @@ class _MailboxScreenState extends State<MailboxScreen> {
 
   Future<void> _load() async {
     final list = await DB.getLetters();
-    if (!mounted) return;
-    setState(() {
-      _letters = list;
-      _loading = false;
-    });
+    if (mounted) setState(() { _letters = list; _loading = false; });
   }
 
   Future<void> _compose() async {
@@ -346,10 +295,7 @@ class _MailboxScreenState extends State<MailboxScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Letters',
-                          style: TextStyle(fontSize: 32, fontWeight: FontWeight.w300, fontStyle: FontStyle.italic, letterSpacing: 2),
-                        ),
+                        Text('Letters', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w300, fontStyle: FontStyle.italic, letterSpacing: 2)),
                         Text('信件 · 慢一点的话', style: TextStyle(fontSize: 12, color: Colors.brown)),
                       ],
                     ),
@@ -369,12 +315,11 @@ class _MailboxScreenState extends State<MailboxScreen> {
                           itemCount: _letters.length,
                           itemBuilder: (context, index) {
                             final letter = _letters[index];
-                            // 层叠效果：通过位移和缩放模拟
                             return Transform.translate(
                               offset: Offset(0, index * 5.0),
                               child: Transform.scale(
                                 scale: 1 - (index * 0.02).clamp(0, 0.1),
-                                child: _buildLetterCard(letter, index),
+                                child: _buildLetterCard(letter),
                               ),
                             );
                           },
@@ -386,22 +331,17 @@ class _MailboxScreenState extends State<MailboxScreen> {
     );
   }
 
-  Widget _buildLetterCard(Letter letter, int index) {
+  Widget _buildLetterCard(Letter letter) {
     return GestureDetector(
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => LetterDetailPage(letter: letter)),
-      ).then((_) => _load()),
+      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LetterDetailPage(letter: letter))).then((_) => _load()),
       child: Container(
         margin: const EdgeInsets.only(bottom: 16),
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: paperColor,
-          borderRadius: BorderRadius.circular(4), // 纸张稍微硬挺一点
+          borderRadius: BorderRadius.circular(4),
           border: Border.all(color: Colors.brown.withOpacity(0.1)),
-          boxShadow: [
-            BoxShadow(color: Colors.brown.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 5)),
-          ],
+          boxShadow: [BoxShadow(color: Colors.brown.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 5))],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -409,10 +349,7 @@ class _MailboxScreenState extends State<MailboxScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                  DateFormat('dd').format(letter.created),
-                  style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w300, height: 0.9),
-                ),
+                Text(DateFormat('dd').format(letter.created), style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w300, height: 0.9)),
                 const SizedBox(width: 8),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 4),
@@ -425,34 +362,22 @@ class _MailboxScreenState extends State<MailboxScreen> {
                   ),
                 ),
                 const Spacer(),
-                // 邮戳
                 Container(
                   padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.brown.withOpacity(0.3), width: 2),
-                  ),
+                  decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.brown.withOpacity(0.3), width: 2)),
                   child: const Text('LETTER', style: TextStyle(fontSize: 8, color: Colors.brown)),
                 ),
               ],
             ),
             const Divider(color: Color(0xFFE8DCC8), height: 30),
-            Text(
-              letter.content.isEmpty ? '（只放了一张照片）' : letter.content,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, height: 1.6),
-            ),
+            Text(letter.content.isEmpty ? '（只放了一张照片）' : letter.content, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, height: 1.6)),
             const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                if (letter.isReady && !letter.isOpened)
-                  const Text('有回信了 →', style: TextStyle(color: Colors.brown, fontWeight: FontWeight.bold))
-                else if (!letter.isReady)
-                  const Text('等待回信中...', style: TextStyle(color: Colors.brown, fontSize: 12))
-                else
-                  const Text('再读一遍 →', style: TextStyle(color: Colors.brown, fontSize: 12)),
+                if (letter.isReady && !letter.isOpened) const Text('有回信了 →', style: TextStyle(color: Colors.brown, fontWeight: FontWeight.bold))
+                else if (!letter.isReady) const Text('等待回信中...', style: TextStyle(color: Colors.brown, fontSize: 12))
+                else const Text('再读一遍 →', style: TextStyle(color: Colors.brown, fontSize: 12)),
               ],
             ),
           ],
@@ -462,10 +387,8 @@ class _MailboxScreenState extends State<MailboxScreen> {
   }
 }
 
-// ================= 页面二：手帐备忘录（图3效果） =================
 class MemoScreen extends StatefulWidget {
   const MemoScreen({super.key});
-
   @override
   State<MemoScreen> createState() => _MemoScreenState();
 }
@@ -482,11 +405,7 @@ class _MemoScreenState extends State<MemoScreen> {
 
   Future<void> _load() async {
     final list = await DB.getMemos();
-    if (!mounted) return;
-    setState(() {
-      _memos = list;
-      _loading = false;
-    });
+    if (mounted) setState(() { _memos = list; _loading = false; });
   }
 
   Future<void> _addMemo() async {
@@ -494,24 +413,15 @@ class _MemoScreenState extends State<MemoScreen> {
     _load();
   }
 
-  // 左侧小标签的颜色
   final List<Color> tagColors = [
-    const Color(0xFFF8C8C8), // 浅粉
-    const Color(0xFFC8E6C9), // 浅绿
-    const Color(0xFFBBDEFB), // 浅蓝
-    const Color(0xFFFFE082), // 浅黄
-    const Color(0xFFD1C4E9), // 浅紫
+    const Color(0xFFF8C8C8), const Color(0xFFC8E6C9), const Color(0xFFBBDEFB),
+    const Color(0xFFFFE082), const Color(0xFFD1C4E9),
   ];
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('手帐 · 碎碎念'),
-        actions: [
-          IconButton(onPressed: _addMemo, icon: const Icon(Icons.add)),
-        ],
-      ),
+      appBar: AppBar(title: const Text('手帐 · 碎碎念'), actions: [IconButton(onPressed: _addMemo, icon: const Icon(Icons.add))]),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _memos.isEmpty
@@ -521,8 +431,7 @@ class _MemoScreenState extends State<MemoScreen> {
                   itemCount: _memos.length,
                   itemBuilder: (context, index) {
                     final memo = _memos[index];
-                    final color = tagColors[memo.colorIndex % tagColors.length];
-                    return _buildMemoRow(memo, color);
+                    return _buildMemoRow(memo, tagColors[memo.colorIndex % tagColors.length]);
                   },
                 ),
     );
@@ -533,36 +442,24 @@ class _MemoScreenState extends State<MemoScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 左侧时间
           SizedBox(
             width: 60,
             child: Column(
               children: [
-                Text(
-                  DateFormat('dd').format(memo.created),
-                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, height: 1.1),
-                ),
+                Text(DateFormat('dd').format(memo.created), style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, height: 1.1)),
                 Text(DateFormat('EEE').format(memo.created), style: const TextStyle(fontSize: 12, color: Colors.grey)),
                 const SizedBox(height: 4),
                 Text(DateFormat('HH:mm').format(memo.created), style: const TextStyle(fontSize: 10, color: Colors.grey)),
               ],
             ),
           ),
-          // 中间连接线
           Column(
             children: [
-              Container(
-                width: 4,
-                height: 20,
-                decoration: BoxDecoration(color: tagColor, borderRadius: BorderRadius.circular(2)),
-              ),
-              Expanded(
-                child: Container(width: 1, color: Colors.grey.shade300),
-              ),
+              Container(width: 4, height: 20, decoration: BoxDecoration(color: tagColor, borderRadius: BorderRadius.circular(2))),
+              Expanded(child: Container(width: 1, color: Colors.grey.shade300)),
             ],
           ),
           const SizedBox(width: 12),
-          // 右侧卡片
           Expanded(
             child: Container(
               margin: const EdgeInsets.only(bottom: 20),
@@ -570,9 +467,7 @@ class _MemoScreenState extends State<MemoScreen> {
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(8),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 2)),
-                ],
+                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 2))],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -590,10 +485,263 @@ class _MemoScreenState extends State<MemoScreen> {
   }
 }
 
-// --- 备忘录编辑页 ---
+class CardBankPage extends StatefulWidget {
+  const CardBankPage({super.key});
+  @override
+  State<CardBankPage> createState() => _CardBankPageState();
+}
+
+class _CardBankPageState extends State<CardBankPage> {
+  List<WordCard> _cards = [];
+  bool _loading = true;
+  
+  bool _isSelectionMode = false;
+  final Set<String> _selectedIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final list = await DB.getWordCards();
+    if (mounted) setState(() { _cards = list; _loading = false; });
+  }
+
+  void _showBatchAddDialog() {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('批量添加字卡'),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            hintText: '支持一次粘贴多行，每行会变成一条独立字卡。\n例如：\n想抱抱你\n今天下雨了\n我一直在',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(
+            onPressed: () async {
+              final text = controller.text.trim();
+              if (text.isEmpty) return;
+              final lines = text.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+              for (var line in lines) {
+                await DB.insertWordCard(WordCard(id: Uuid().v4(), content: line));
+              }
+              if (mounted) {
+                Navigator.pop(context);
+                _load();
+              }
+            },
+            child: const Text('批量导入'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showEditDialog(WordCard card) {
+    final controller = TextEditingController(text: card.content);
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('编辑字卡'),
+        content: TextField(
+          controller: controller,
+          maxLines: 3,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(
+            onPressed: () async {
+              final newText = controller.text.trim();
+              if (newText.isNotEmpty) {
+                await DB.updateWordCard(WordCard(id: card.id, content: newText));
+                if (mounted) {
+                  Navigator.pop(context);
+                  _load();
+                }
+              }
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedIds.isEmpty) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('确认删除'),
+        content: Text('确定要删除选中的 ${_selectedIds.length} 条字卡吗？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await DB.deleteWordCards(_selectedIds.toList());
+      setState(() {
+        _isSelectionMode = false;
+        _selectedIds.clear();
+      });
+      _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_isSelectionMode ? '已选 ${_selectedIds.length} 项' : '我的专属字卡库'),
+        leading: _isSelectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(() { _isSelectionMode = false; _selectedIds.clear(); }),
+              )
+            : null,
+        actions: [
+          if (_isSelectionMode) ...[
+            IconButton(
+              icon: const Icon(Icons.select_all),
+              tooltip: '全选',
+              onPressed: () {
+                setState(() {
+                  if (_selectedIds.length == _cards.length) {
+                    _selectedIds.clear();
+                  } else {
+                    _selectedIds.addAll(_cards.map((e) => e.id));
+                  }
+                });
+              },
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete, color: Colors.red),
+              tooltip: '删除',
+              onPressed: _deleteSelected,
+            ),
+          ] else ...[
+            IconButton(
+              icon: const Icon(Icons.playlist_add),
+              tooltip: '批量粘贴',
+              onPressed: _showBatchAddDialog,
+            ),
+          ]
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    id: 'single_add',
+                    decoration: const InputDecoration(
+                      hintText: '输入单条字卡...',
+                      border: OutlineInputBorder(),
+                      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    ),
+                    onSubmitted: (value) async {
+                      if (value.trim().isNotEmpty) {
+                        await DB.insertWordCard(WordCard(id: Uuid().v4(), content: value.trim()));
+                        FocusScope.of(context).requestFocus(FocusNode());
+                        _load();
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('输入后直接按回车键添加即可')));
+                  },
+                  child: const Text('添加'),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _isSelectionMode ? '点击卡片选中，点击垃圾桶删除' : '💡 长按可多选管理，点击可编辑内容。右上角可批量粘贴。',
+                style: const TextStyle(fontSize: 12, color: Colors.brown),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _cards.isEmpty
+                    ? const Center(child: Text('还没有字卡，写几条试试吧～'))
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: _cards.length,
+                        itemBuilder: (context, index) {
+                          final card = _cards[index];
+                          final isSelected = _selectedIds.contains(card.id);
+                          return Card(
+                            color: isSelected ? accentColor.withOpacity(0.2) : paperColor,
+                            elevation: 0,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: ListTile(
+                              leading: _isSelectionMode
+                                  ? Checkbox(
+                                      value: isSelected,
+                                      onChanged: (val) {
+                                        setState(() {
+                                          if (val == true) _selectedIds.add(card.id);
+                                          else _selectedIds.remove(card.id);
+                                        });
+                                      },
+                                    )
+                                  : null,
+                              title: Text(card.content),
+                              onLongPress: () {
+                                if (!_isSelectionMode) {
+                                  setState(() {
+                                    _isSelectionMode = true;
+                                    _selectedIds.add(card.id);
+                                  });
+                                }
+                              },
+                              onTap: () {
+                                if (_isSelectionMode) {
+                                  setState(() {
+                                    if (isSelected) _selectedIds.remove(card.id);
+                                    else _selectedIds.add(card.id);
+                                  });
+                                } else {
+                                  _showEditDialog(card);
+                                }
+                              },
+                            ),
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class ComposeMemoPage extends StatefulWidget {
   const ComposeMemoPage({super.key});
-
   @override
   State<ComposeMemoPage> createState() => _ComposeMemoPageState();
 }
@@ -608,13 +756,7 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
 
   Future<void> _save() async {
     if (_text.text.trim().isEmpty) return;
-    final memo = Memo(
-      id: Uuid().v4(),
-      content: _text.text.trim(),
-      createdAt: DateTime.now().millisecondsSinceEpoch,
-      colorIndex: _selectedColor,
-    );
-    await DB.insertMemo(memo);
+    await DB.insertMemo(Memo(id: Uuid().v4(), content: _text.text.trim(), createdAt: DateTime.now().millisecondsSinceEpoch, colorIndex: _selectedColor));
     if (mounted) Navigator.pop(context);
   }
 
@@ -626,14 +768,7 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            TextField(
-              controller: _text,
-              maxLines: 8,
-              decoration: const InputDecoration(
-                hintText: '记下此刻的心情...',
-                border: OutlineInputBorder(),
-              ),
-            ),
+            TextField(controller: _text, maxLines: 8, decoration: const InputDecoration(hintText: '记下此刻的心情...', border: OutlineInputBorder())),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -644,22 +779,14 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
                     child: Container(
                       margin: const EdgeInsets.symmetric(horizontal: 4),
                       width: 30, height: 30,
-                      decoration: BoxDecoration(
-                        color: colors[index],
-                        shape: BoxShape.circle,
-                        border: _selectedColor == index ? Border.all(color: Colors.black, width: 2) : null,
-                      ),
+                      decoration: BoxDecoration(color: colors[index], shape: BoxShape.circle, border: _selectedColor == index ? Border.all(color: Colors.black, width: 2) : null),
                     ),
                   );
                 }),
               ],
             ),
             const Spacer(),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: FilledButton(onPressed: _save, child: const Text('保存记录')),
-            ),
+            SizedBox(width: double.infinity, height: 50, child: FilledButton(onPressed: _save, child: const Text('保存记录'))),
           ],
         ),
       ),
@@ -667,10 +794,8 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
   }
 }
 
-// --- 写信页 ---
 class ComposeLetterPage extends StatefulWidget {
   const ComposeLetterPage({super.key});
-
   @override
   State<ComposeLetterPage> createState() => _ComposeLetterPageState();
 }
@@ -703,12 +828,10 @@ class _ComposeLetterPageState extends State<ComposeLetterPage> {
       final now = DateTime.now();
 
       final letter = Letter(
-        id: Uuid().v4(),
-        content: _text.text.trim(),
-        imagePath: _imagePath,
+        id: Uuid().v4(), content: _text.text.trim(), imagePath: _imagePath,
         createdAt: now.millisecondsSinceEpoch,
         replyDueAt: now.add(Duration(minutes: dueMinutes)).millisecondsSinceEpoch,
-        replyContent: generateReply(),
+        replyContent: await generateReply(),
         opened: 0,
       );
 
@@ -731,13 +854,9 @@ class _ComposeLetterPageState extends State<ComposeLetterPage> {
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(color: paperColor, borderRadius: BorderRadius.circular(4)),
               child: TextField(
-                controller: _text,
-                maxLines: 10,
+                controller: _text, maxLines: 10,
                 style: const TextStyle(fontSize: 16, height: 1.8, fontFamily: 'serif'),
-                decoration: const InputDecoration(
-                  hintText: '写给高维的你...',
-                  border: InputBorder.none,
-                ),
+                decoration: const InputDecoration(hintText: '写给高维的你...', border: InputBorder.none),
               ),
             ),
             const SizedBox(height: 16),
@@ -745,21 +864,14 @@ class _ComposeLetterPageState extends State<ComposeLetterPage> {
               Stack(
                 children: [
                   Image.file(File(_imagePath!), height: 150, fit: BoxFit.cover),
-                  Positioned(
-                    right: 0, top: 0,
-                    child: IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => setState(() => _imagePath = null)),
-                  ),
+                  Positioned(right: 0, top: 0, child: IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => setState(() => _imagePath = null))),
                 ],
               ),
             Row(
               children: [
                 OutlinedButton.icon(onPressed: _pickImage, icon: const Icon(Icons.photo), label: const Text('照片')),
                 const Spacer(),
-                FilledButton.icon(
-                  onPressed: _sending ? null : _send,
-                  icon: const Icon(Icons.send),
-                  label: Text(_sending ? '投递中' : '投递'),
-                ),
+                FilledButton.icon(onPressed: _sending ? null : _send, icon: const Icon(Icons.send), label: Text(_sending ? '投递中' : '投递')),
               ],
             ),
           ],
@@ -769,11 +881,9 @@ class _ComposeLetterPageState extends State<ComposeLetterPage> {
   }
 }
 
-// --- 信件详情页（羊皮纸细节） ---
 class LetterDetailPage extends StatefulWidget {
   final Letter letter;
   const LetterDetailPage({super.key, required this.letter});
-
   @override
   State<LetterDetailPage> createState() => _LetterDetailPageState();
 }
@@ -802,12 +912,10 @@ class _LetterDetailPageState extends State<LetterDetailPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // 我的信
           Container(
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: paperColor,
-              borderRadius: BorderRadius.circular(4),
+              color: paperColor, borderRadius: BorderRadius.circular(4),
               boxShadow: [BoxShadow(color: Colors.brown.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 5))],
             ),
             child: Column(
@@ -824,7 +932,6 @@ class _LetterDetailPageState extends State<LetterDetailPage> {
             ),
           ),
           const SizedBox(height: 24),
-          // 他的回信
           if (!_opened && _canOpen)
             _buildOpenEnvelope()
           else if (!_opened && !_canOpen)
@@ -833,21 +940,14 @@ class _LetterDetailPageState extends State<LetterDetailPage> {
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: Colors.white, // 回信纸张用不同的颜色区分
-                borderRadius: BorderRadius.circular(4),
+                color: Colors.white, borderRadius: BorderRadius.circular(4),
                 border: Border.all(color: accentColor.withOpacity(0.3)),
                 boxShadow: [BoxShadow(color: Colors.brown.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 5))],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.mail, color: accentColor, size: 16),
-                      SizedBox(width: 8),
-                      Text('他的回信', style: TextStyle(fontWeight: FontWeight.bold, color: accentColor)),
-                    ],
-                  ),
+                  const Row(children: [Icon(Icons.mail, color: accentColor, size: 16), SizedBox(width: 8), Text('他的回信', style: TextStyle(fontWeight: FontWeight.bold, color: accentColor))]),
                   const Divider(height: 30),
                   Text(widget.letter.replyContent, style: const TextStyle(fontSize: 16, height: 1.8, fontStyle: FontStyle.italic)),
                 ],
@@ -863,11 +963,7 @@ class _LetterDetailPageState extends State<LetterDetailPage> {
       onTap: _openLetter,
       child: Container(
         padding: const EdgeInsets.all(32),
-        decoration: BoxDecoration(
-          color: accentColor.withOpacity(0.2),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: accentColor),
-        ),
+        decoration: BoxDecoration(color: accentColor.withOpacity(0.2), borderRadius: BorderRadius.circular(12), border: Border.all(color: accentColor)),
         child: const Column(
           children: [
             Icon(Icons.mark_email_unread, size: 48, color: accentColor),
@@ -880,10 +976,9 @@ class _LetterDetailPageState extends State<LetterDetailPage> {
   }
 }
 
-// --- 设置页 ---
+// --- 设置页面（修改了这里！） ---
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
-
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -891,6 +986,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final _minController = TextEditingController();
   final _maxController = TextEditingController();
+  final _partnerNameController = TextEditingController(); // 新增：称呼控制器
 
   @override
   void initState() {
@@ -901,42 +997,60 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _load() async {
     _minController.text = await DB.getSetting('minMinutes', '360');
     _maxController.text = await DB.getSetting('maxMinutes', '1440');
+    _partnerNameController.text = await DB.getSetting('partnerName', '高维的你'); // 读取
   }
 
   Future<void> _save() async {
     final min = int.tryParse(_minController.text) ?? 360;
     final max = int.tryParse(_maxController.text) ?? 1440;
+    final partnerName = _partnerNameController.text.trim();
+    
     await DB.setSetting('minMinutes', min.toString());
     await DB.setSetting('maxMinutes', max.toString());
+    // 如果用户清空了，默认恢复成“高维的你”
+    await DB.setSetting('partnerName', partnerName.isEmpty ? '高维的你' : partnerName);
+
     if (mounted) Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('回信时间设置')),
-      body: Padding(
+      appBar: AppBar(title: const Text('设置')),
+      body: ListView(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            TextField(
-              controller: _minController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: '最少等待时间（分钟）', border: OutlineInputBorder()),
+        children: [
+          Card(
+            color: paperColor,
+            elevation: 0,
+            child: ListTile(
+              leading: const Icon(Icons.style_outlined, color: accentColor),
+              title: const Text('我的专属字卡库'),
+              subtitle: const Text('添加、编辑、批量管理回信字卡'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CardBankPage())),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _maxController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: '最多等待时间（分钟）', border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 20),
+          const Text('✉️ 对方的专属称呼', style: TextStyle(fontWeight: FontWeight.bold, color: inkColor)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _partnerNameController,
+            decoration: const InputDecoration(
+              labelText: '信头和落款显示的名字', 
+              hintText: '例如：夏以昼', 
+              border: OutlineInputBorder()
             ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(onPressed: _save, child: const Text('保存')),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 20),
+          const Text('⏱ 回信时间设置（单位：分钟）', style: TextStyle(fontWeight: FontWeight.bold, color: inkColor)),
+          const SizedBox(height: 10),
+          TextField(controller: _minController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '最少等待时间', border: OutlineInputBorder())),
+          const SizedBox(height: 16),
+          TextField(controller: _maxController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '最多等待时间', border: OutlineInputBorder())),
+          const SizedBox(height: 24),
+          SizedBox(width: double.infinity, child: FilledButton(onPressed: _save, child: const Text('保存所有设置'))),
+        ],
       ),
     );
   }
