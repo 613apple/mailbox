@@ -9,9 +9,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:archive/archive_io.dart';
 
 // ================= 主题颜色管理 =================
 final ValueNotifier<int> themeNotifier = ValueNotifier<int>(0);
+final ValueNotifier<double> fontScaleNotifier = ValueNotifier<double>(1.0);
 
 const List<Map<String, dynamic>> appThemes = [
   {
@@ -53,12 +56,6 @@ Color get paperColor => appThemes[themeNotifier.value]['paper'];
 Color get inkColor => appThemes[themeNotifier.value]['ink'];
 Color get accentColor => appThemes[themeNotifier.value]['accent'];
 bool get isDarkMode => appThemes[themeNotifier.value]['isDark'];
-
-const defaultReplyCards = <String>[
-  '今天的风很轻', '把你的心事轻轻托起', '我在很远的地方', '也听见了',
-  '请慢慢来', '不必着急', '你写下的每一个字', '我都收好了', '如果累了',
-  '就靠在我这里', '我会在', '时间的缝隙里', '等你', '想告诉你', '你很重要',
-];
 
 // --- 数据模型 ---
 class Letter {
@@ -144,7 +141,7 @@ class DB {
     if (_db != null) return _db!;
     final path = p.join(await getDatabasesPath(), 'wind_letters.db');
     _db = await openDatabase(
-      path, version: 5, 
+      path, version: 6, 
       onCreate: (db, version) async => await _createTables(db),
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL)');
@@ -153,6 +150,9 @@ class DB {
         if (oldVersion < 5) {
           await db.execute('ALTER TABLE letters ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0');
           await db.execute('ALTER TABLE memos ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0');
+        }
+        if (oldVersion < 6) {
+          await db.execute('CREATE TABLE crane_history(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL)');
         }
       },
     );
@@ -164,6 +164,7 @@ class DB {
     await db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL, isArchived INTEGER NOT NULL DEFAULT 0)');
     await db.execute('CREATE TABLE word_cards(id TEXT PRIMARY KEY, content TEXT NOT NULL)');
+    await db.execute('CREATE TABLE crane_history(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL)');
   }
 
   static Future<void> insertLetter(Letter letter) async => (await db).insert('letters', letter.toMap(), conflictAlgorithm: ConflictAlgorithm.replace);
@@ -198,6 +199,16 @@ class DB {
     await (await db).delete('word_cards', where: 'id IN ($placeholders)', whereArgs: ids);
   }
 
+  static Future<void> insertCraneRecord(String content) async {
+    await (await db).insert('crane_history', {
+      'id': Uuid().v4(), 'content': content,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+  static Future<List<Map<String, dynamic>>> getCraneRecords() async {
+    return await (await db).query('crane_history', orderBy: 'createdAt DESC');
+  }
+
   static Future<String> getSetting(String key, String fallback) async {
     final rows = await (await db).query('settings', where: 'key = ?', whereArgs: [key]);
     return rows.isEmpty ? fallback : rows.first['value'] as String;
@@ -205,13 +216,14 @@ class DB {
   static Future<void> setSetting(String key, String value) async => (await db).insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
 }
 
-// --- 回信生成器 ---
+// --- 回信生成器（去掉兜底） ---
 Future<String> generateReply() async {
   final customCards = await DB.getWordCards();
-  final List<String> sourceList = customCards.isNotEmpty 
-      ? customCards.map((e) => e.content).toList() 
-      : List.from(defaultReplyCards);
+  if (customCards.isEmpty) {
+    return '致 我亲爱的：\n\n我的字卡库还是空的，去设置里给我写几句话吧，不然我不知道该说什么啦。\n\n——来自你的专属陪伴';
+  }
 
+  final sourceList = customCards.map((e) => e.content).toList();
   final partnerName = await DB.getSetting('partnerName', '高维的你');
   final rnd = Random();
   final cards = List<String>.from(sourceList)..shuffle(rnd);
@@ -251,27 +263,40 @@ class WindLetterApp extends StatelessWidget {
     return ValueListenableBuilder<int>(
       valueListenable: themeNotifier,
       builder: (context, themeIndex, child) {
-        return MaterialApp(
-          title: '风の手帐信箱',
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            useMaterial3: true,
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: accentColor,
-              brightness: isDarkMode ? Brightness.dark : Brightness.light,
-            ),
-            scaffoldBackgroundColor: appBg,
-            appBarTheme: AppBarTheme(
-              backgroundColor: Colors.transparent, elevation: 0, centerTitle: true, 
-              foregroundColor: inkColor, iconTheme: IconThemeData(color: inkColor),
-            ),
-            textTheme: TextTheme(
-              bodyLarge: TextStyle(fontFamily: 'serif', color: inkColor),
-              bodyMedium: TextStyle(fontFamily: 'serif', color: inkColor),
-              titleLarge: TextStyle(fontFamily: 'serif', color: inkColor, fontWeight: FontWeight.bold),
-            ),
-          ),
-          home: const AuthGate(),
+        return ValueListenableBuilder<double>(
+          valueListenable: fontScaleNotifier,
+          builder: (context, scale, child) {
+            return MaterialApp(
+              title: '风の手帐信箱',
+              debugShowCheckedModeBanner: false,
+              builder: (context, child) {
+                return MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: child!,
+                );
+              },
+              theme: ThemeData(
+                useMaterial3: true,
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: accentColor,
+                  brightness: isDarkMode ? Brightness.dark : Brightness.light,
+                ),
+                scaffoldBackgroundColor: appBg,
+                appBarTheme: AppBarTheme(
+                  backgroundColor: Colors.transparent, elevation: 0, centerTitle: true, 
+                  foregroundColor: inkColor, iconTheme: IconThemeData(color: inkColor),
+                ),
+                textTheme: TextTheme(
+                  bodyLarge: TextStyle(fontFamily: 'serif', color: inkColor),
+                  bodyMedium: TextStyle(fontFamily: 'serif', color: inkColor),
+                  titleLarge: TextStyle(fontFamily: 'serif', color: inkColor, fontWeight: FontWeight.bold),
+                ),
+              ),
+              home: const AuthGate(),
+            );
+          }
         );
       },
     );
@@ -429,7 +454,6 @@ class MainNavigation extends StatefulWidget {
 
 class _MainNavigationState extends State<MainNavigation> {
   int _currentIndex = 0;
-  // 增加了第三个页面：纸鹤
   final List<Widget> _pages = [const MailboxScreen(), const CraneScreen(), const MemoScreen()];
 
   @override
@@ -451,7 +475,7 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 }
 
-// ================= 纸鹤页面（每日一抽） =================
+// ================= 纸鹤页面 =================
 class CraneScreen extends StatefulWidget {
   const CraneScreen({super.key});
   @override
@@ -470,19 +494,9 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    );
-    // 卡片向上飘出的动画
-    _slideAnimation = Tween<double>(begin: 50, end: 0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
-    );
-    // 卡片渐显动画
-    _fadeAnimation = Tween<double>(begin: 0, end: 1).animate(
-      CurvedAnimation(parent: _controller, curve: const Interval(0.2, 0.8, curve: Curves.easeIn)),
-    );
-
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+    _slideAnimation = Tween<double>(begin: 50, end: 0).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+    _fadeAnimation = Tween<double>(begin: 0, end: 1).animate(CurvedAnimation(parent: _controller, curve: const Interval(0.2, 0.8, curve: Curves.easeIn)));
     _checkStatus();
   }
 
@@ -492,7 +506,6 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
     super.dispose();
   }
 
-  // 检查今天是否已经抽过
   Future<void> _checkStatus() async {
     final lastDrawDate = await DB.getSetting('lastDrawDate', '');
     final todayDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
@@ -504,7 +517,7 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
         _todayCardContent = content;
         _isLoading = false;
       });
-      _controller.forward(); // 如果已经抽过，直接显示卡片
+      _controller.forward();
     } else {
       setState(() {
         _hasDrawnToday = false;
@@ -513,53 +526,58 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
     }
   }
 
-  // 抽卡动作
   Future<void> _drawCard() async {
     if (_hasDrawnToday) return;
 
-    // 获取字卡库
     final customCards = await DB.getWordCards();
-    final List<String> sourceList = customCards.isNotEmpty 
-        ? customCards.map((e) => e.content).toList() 
-        : List.from(defaultReplyCards);
+    if (customCards.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('字卡库空空的，先去设置里写几张字卡吧~')));
+      }
+      return;
+    }
 
-    // 随机抽一张
+    final sourceList = customCards.map((e) => e.content).toList();
     final rnd = Random();
     final pickedCard = sourceList[rnd.nextInt(sourceList.length)];
 
     final todayDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-    // 保存到设置
     await DB.setSetting('lastDrawDate', todayDate);
     await DB.setSetting('todayCardContent', pickedCard);
+    await DB.insertCraneRecord(pickedCard);
 
     setState(() {
       _hasDrawnToday = true;
       _todayCardContent = pickedCard;
     });
 
-    // 播放拆信封、卡片飘出的动画
     _controller.forward(from: 0);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('纸鹤 · 每日一签', style: TextStyle(color: inkColor))),
+      appBar: AppBar(
+        title: Text('纸鹤 · 每日一签', style: TextStyle(color: inkColor)),
+        actions: [
+          IconButton(
+            icon: Icon(Icons.history, color: inkColor),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CraneHistoryPage())),
+          ),
+        ],
+      ),
       body: _isLoading 
         ? const Center(child: CircularProgressIndicator())
         : Center(
             child: Padding(
               padding: const EdgeInsets.all(32.0),
-              child: _hasDrawnToday 
-                  ? _buildOpenedCard() 
-                  : _buildClosedEnvelope(),
+              child: _hasDrawnToday ? _buildOpenedCard() : _buildClosedEnvelope(),
             ),
           ),
     );
   }
 
-  // 还没抽的时候，显示一个信封/纸鹤
   Widget _buildClosedEnvelope() {
     return GestureDetector(
       onTap: _drawCard,
@@ -567,27 +585,20 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 200,
-            height: 140,
+            width: 200, height: 140,
             decoration: BoxDecoration(
-              color: paperColor,
-              borderRadius: BorderRadius.circular(12),
+              color: paperColor, borderRadius: BorderRadius.circular(12),
               border: Border.all(color: accentColor.withOpacity(0.5), width: 2),
               boxShadow: [BoxShadow(color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.1), blurRadius: 20, offset: const Offset(0, 10))],
             ),
             child: Stack(
               alignment: Alignment.center,
               children: [
-                // 模拟信封盖子的折线
                 Positioned(
                   top: 0,
                   child: ClipPath(
                     clipper: TriangleClipper(),
-                    child: Container(
-                      width: 196,
-                      height: 70,
-                      color: accentColor.withOpacity(0.2),
-                    ),
+                    child: Container(width: 196, height: 70, color: accentColor.withOpacity(0.2)),
                   ),
                 ),
                 Icon(Icons.auto_awesome, size: 48, color: accentColor),
@@ -597,31 +608,26 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
           const SizedBox(height: 40),
           Text('轻点拆开今日纸鹤', style: TextStyle(fontSize: 18, color: inkColor, fontWeight: FontWeight.bold, letterSpacing: 2)),
           const SizedBox(height: 10),
-          Text('每天只能抽取一次哦', style: TextStyle(fontSize: 12, color: Colors.grey)),
+          const Text('每天只能抽取一次哦', style: TextStyle(fontSize: 12, color: Colors.grey)),
         ],
       ),
     );
   }
 
-  // 抽完后的卡片展示
   Widget _buildOpenedCard() {
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
         return Transform.translate(
           offset: Offset(0, _slideAnimation.value),
-          child: Opacity(
-            opacity: _fadeAnimation.value,
-            child: child,
-          ),
+          child: Opacity(opacity: _fadeAnimation.value, child: child),
         );
       },
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
         decoration: BoxDecoration(
-          color: paperColor,
-          borderRadius: BorderRadius.circular(8),
+          color: paperColor, borderRadius: BorderRadius.circular(8),
           border: Border.all(color: accentColor.withOpacity(0.3)),
           boxShadow: [BoxShadow(color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.08), blurRadius: 15, offset: const Offset(0, 8))],
         ),
@@ -631,14 +637,13 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
             Icon(Icons.format_quote, size: 40, color: accentColor.withOpacity(0.5)),
             const SizedBox(height: 20),
             Text(
-              _todayCardContent,
-              textAlign: TextAlign.center,
+              _todayCardContent, textAlign: TextAlign.center,
               style: TextStyle(fontSize: 22, height: 1.6, fontFamily: 'serif', color: inkColor, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 40),
             Divider(color: inkColor.withOpacity(0.2)),
             const SizedBox(height: 10),
-            Text('今日已抽取，明天再来吧', style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const Text('今日已抽取，明天再来吧', style: TextStyle(fontSize: 12, color: Colors.grey)),
           ],
         ),
       ),
@@ -646,7 +651,6 @@ class _CraneScreenState extends State<CraneScreen> with SingleTickerProviderStat
   }
 }
 
-// 用于画信封盖子的三角形裁剪器
 class TriangleClipper extends CustomClipper<Path> {
   @override
   Path getClip(Size size) {
@@ -659,6 +663,55 @@ class TriangleClipper extends CustomClipper<Path> {
   }
   @override
   bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
+// ================= 纸鹤历史页面 =================
+class CraneHistoryPage extends StatefulWidget {
+  const CraneHistoryPage({super.key});
+  @override
+  State<CraneHistoryPage> createState() => _CraneHistoryPageState();
+}
+
+class _CraneHistoryPageState extends State<CraneHistoryPage> {
+  List<Map<String, dynamic>> _history = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final data = await DB.getCraneRecords();
+    if (mounted) setState(() { _history = data; _loading = false; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('纸鹤收藏册', style: TextStyle(color: inkColor))),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _history.isEmpty
+              ? Center(child: Text('还没有抽过纸鹤哦', style: TextStyle(color: inkColor)))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _history.length,
+                  itemBuilder: (context, index) {
+                    final item = _history[index];
+                    final date = DateTime.fromMillisecondsSinceEpoch(item['createdAt']);
+                    return Card(
+                      color: paperColor, margin: const EdgeInsets.only(bottom: 12),
+                      child: ListTile(
+                        title: Text(item['content'], style: TextStyle(color: inkColor, fontSize: 16)),
+                        subtitle: Text(DateFormat('yyyy.MM.dd HH:mm').format(date), style: const TextStyle(color: Colors.grey)),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
 }
 
 // ================= 信箱页面 =================
@@ -1860,9 +1913,54 @@ class _SettingsPageState extends State<SettingsPage> {
             color: paperColor, elevation: 0,
             child: ListTile(
               leading: Icon(Icons.style_outlined, color: accentColor),
-              title: Text('我的专属字卡库', style: TextStyle(color: inkColor)), subtitle: const Text('添加、编辑、批量管理回信字卡', style: TextStyle(color: Colors.grey)),
+              title: Text('我的专属字卡库', style: TextStyle(color: inkColor)), 
+              subtitle: const Text('添加、编辑、批量管理回信字卡', style: TextStyle(color: Colors.grey)),
               trailing: Icon(Icons.chevron_right, color: inkColor),
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CardBankPage())),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            color: paperColor, elevation: 0,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('🔠 字号大小调节', style: TextStyle(fontWeight: FontWeight.bold, color: inkColor)),
+                  ValueListenableBuilder<double>(
+                    valueListenable: fontScaleNotifier,
+                    builder: (context, scale, child) {
+                      return Slider(
+                        value: scale, min: 0.8, max: 1.6, activeColor: accentColor,
+                        onChanged: (val) => fontScaleNotifier.value = val,
+                      );
+                    }
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            color: paperColor, elevation: 0,
+            child: ListTile(
+              leading: Icon(Icons.calendar_month, color: accentColor),
+              title: Text('心情日历', style: TextStyle(color: inkColor)),
+              subtitle: const Text('用 Emoji 记录每天的心情', style: TextStyle(color: Colors.grey)),
+              trailing: Icon(Icons.chevron_right, color: inkColor),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MoodCalendarScreen())),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            color: paperColor, elevation: 0,
+            child: ListTile(
+              leading: Icon(Icons.backup, color: accentColor),
+              title: Text('一键备份数据', style: TextStyle(color: inkColor)),
+              subtitle: const Text('将信件和照片打包保存', style: TextStyle(color: Colors.grey)),
+              trailing: Icon(Icons.file_download, color: inkColor),
+              onTap: () => BackupHelper.backupData(context),
             ),
           ),
           const SizedBox(height: 20),
@@ -1921,5 +2019,107 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+  }
+}
+
+// ================= 情绪日历页面 =================
+class MoodCalendarScreen extends StatefulWidget {
+  const MoodCalendarScreen({super.key});
+  @override
+  State<MoodCalendarScreen> createState() => _MoodCalendarScreenState();
+}
+
+class _MoodCalendarScreenState extends State<MoodCalendarScreen> {
+  final List<String> emojis = ['😊', '🥰', '😐', '😢', '😠', '🥱', '🤩', '🥺'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('心情日历', style: TextStyle(color: inkColor))),
+      body: GridView.builder(
+        padding: const EdgeInsets.all(16),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 4, crossAxisSpacing: 10, mainAxisSpacing: 10,
+        ),
+        itemCount: 30,
+        itemBuilder: (context, index) {
+          return GestureDetector(
+            onTap: () => _showEmojiPicker(index),
+            child: Container(
+              decoration: BoxDecoration(
+                color: paperColor, borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: inkColor.withOpacity(0.1)),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text('${index + 1}日', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  const SizedBox(height: 4),
+                  const Text('🤍', style: TextStyle(fontSize: 24)),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _showEmojiPicker(int day) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: appBg,
+      builder: (context) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Wrap(
+          spacing: 20, runSpacing: 20,
+          children: emojis.map((e) => GestureDetector(
+            onTap: () { Navigator.pop(context); }, 
+            child: Text(e, style: const TextStyle(fontSize: 40)),
+          )).toList(),
+        ),
+      ),
+    );
+  }
+}
+
+// ================= 本地备份工具 =================
+class BackupHelper {
+  static Future<void> backupData(BuildContext context) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('正在打包数据，请稍候...')));
+      final dbPath = p.join(await getDatabasesPath(), 'wind_letters.db');
+      final dir = await getApplicationDocumentsDirectory();
+      final lettersDir = Directory('${dir.path}/letters');
+
+      final archive = Archive();
+      final dbFile = File(dbPath);
+      if (await dbFile.exists()) {
+        final bytes = await dbFile.readAsBytes();
+        archive.addFile(ArchiveFile('wind_letters.db', bytes.length, bytes));
+      }
+
+      if (await lettersDir.exists()) {
+        final files = lettersDir.listSync();
+        for (var file in files) {
+          if (file is File) {
+            final bytes = await file.readAsBytes();
+            archive.addFile(ArchiveFile('letters/${p.basename(file.path)}', bytes.length, bytes));
+          }
+        }
+      }
+
+      final zipData = ZipEncoder().encode(archive);
+      if (zipData != null) {
+        final zipPath = '${dir.path}/wind_letter_backup.zip';
+        final zipFile = File(zipPath);
+        await zipFile.writeAsBytes(zipData);
+        await Share.shareXFiles([XFile(zipPath)], text: '这是我的风の手帐信箱备份');
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('备份失败：$e')));
+      }
+    }
   }
 }
