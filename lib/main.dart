@@ -2114,7 +2114,12 @@ class BackupHelper {
         final zipPath = '${dir.path}/wind_letter_backup.zip';
         final zipFile = File(zipPath);
         await zipFile.writeAsBytes(zipData);
-        await Share.shareXFiles([XFile(zipPath)], text: '这是我的风の手帐信箱备份');
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(zipPath)],
+            text: '这是我的风の手帐信箱备份',
+          ),
+        );
       }
     } catch (e) {
       if (context.mounted) {
