@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
-import 'package:share_plus/share_plus.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; // 新增：剪贴板
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -105,23 +105,27 @@ class Memo {
   final int createdAt;
   final int colorIndex;
   final int isArchived;
+  final String? imagePath;
 
   const Memo({
     required this.id, required this.content,
     required this.createdAt, required this.colorIndex, required this.isArchived,
+    this.imagePath,
   });
 
   DateTime get created => DateTime.fromMillisecondsSinceEpoch(createdAt);
 
   Map<String, Object?> toMap() => {
         'id': id, 'content': content,
-        'createdAt': createdAt, 'colorIndex': colorIndex, 'isArchived': isArchived,
+        'createdAt': createdAt, 'colorIndex': colorIndex, 
+        'isArchived': isArchived, 'imagePath': imagePath,
       };
 
   factory Memo.fromMap(Map<String, Object?> map) => Memo(
         id: map['id'] as String, content: map['content'] as String,
         createdAt: map['createdAt'] as int, colorIndex: map['colorIndex'] as int,
         isArchived: map['isArchived'] as int? ?? 0,
+        imagePath: map['imagePath'] as String?,
       );
 }
 
@@ -142,7 +146,7 @@ class DB {
     if (_db != null) return _db!;
     final path = p.join(await getDatabasesPath(), 'wind_letters.db');
     _db = await openDatabase(
-      path, version: 6, 
+      path, version: 7, 
       onCreate: (db, version) async => await _createTables(db),
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL)');
@@ -155,6 +159,9 @@ class DB {
         if (oldVersion < 6) {
           await db.execute('CREATE TABLE crane_history(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL)');
         }
+        if (oldVersion < 7) {
+          await db.execute('ALTER TABLE memos ADD COLUMN imagePath TEXT');
+        }
       },
     );
     return _db!;
@@ -163,7 +170,7 @@ class DB {
   static Future<void> _createTables(Database db) async {
     await db.execute('CREATE TABLE letters(id TEXT PRIMARY KEY, content TEXT NOT NULL, imagePath TEXT, createdAt INTEGER NOT NULL, replyDueAt INTEGER NOT NULL, replyContent TEXT NOT NULL, opened INTEGER NOT NULL, isFromPartner INTEGER NOT NULL DEFAULT 0, isArchived INTEGER NOT NULL DEFAULT 0)');
     await db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL, isArchived INTEGER NOT NULL DEFAULT 0)');
+    await db.execute('CREATE TABLE memos(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL, colorIndex INTEGER NOT NULL, isArchived INTEGER NOT NULL DEFAULT 0, imagePath TEXT)');
     await db.execute('CREATE TABLE word_cards(id TEXT PRIMARY KEY, content TEXT NOT NULL)');
     await db.execute('CREATE TABLE crane_history(id TEXT PRIMARY KEY, content TEXT NOT NULL, createdAt INTEGER NOT NULL)');
   }
@@ -217,7 +224,7 @@ class DB {
   static Future<void> setSetting(String key, String value) async => (await db).insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
 }
 
-// --- 回信生成器（去掉兜底） ---
+// --- 回信生成器 ---
 Future<String> generateReply() async {
   final customCards = await DB.getWordCards();
   if (customCards.isEmpty) {
@@ -1270,17 +1277,21 @@ class _MemoScreenState extends State<MemoScreen> {
             child: Container(
               margin: const EdgeInsets.only(bottom: 20),
               padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: paperColor,
-                borderRadius: BorderRadius.circular(8),
-                boxShadow: [BoxShadow(color: Colors.black.withOpacity(isDarkMode ? 0.2 : 0.03), blurRadius: 8, offset: const Offset(0, 2))],
-              ),
+              decoration: BoxDecoration(color: paperColor, borderRadius: BorderRadius.circular(8), boxShadow: [BoxShadow(color: Colors.black.withOpacity(isDarkMode ? 0.2 : 0.03), blurRadius: 8, offset: const Offset(0, 2))]),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(DateFormat('yyyy.MM.dd').format(memo.created), style: const TextStyle(fontSize: 12, color: Colors.grey)),
                   const SizedBox(height: 8),
-                  Text(memo.content, style: TextStyle(fontSize: 15, height: 1.5, color: inkColor)),
+                  if (memo.content.isNotEmpty)
+                    Text(memo.content, style: TextStyle(fontSize: 15, height: 1.5, color: inkColor)),
+                  if (memo.imagePath != null) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: Image.file(File(memo.imagePath!), width: double.infinity, height: 120, fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) => const SizedBox()),
+                    ),
+                  ]
                 ],
               ),
             ),
@@ -1358,6 +1369,7 @@ class ComposeMemoPage extends StatefulWidget {
 class _ComposeMemoPageState extends State<ComposeMemoPage> {
   final TextEditingController _text = TextEditingController();
   int _selectedColor = 0;
+  String? _imagePath;
   final List<Color> colors = [
     const Color(0xFFF8C8C8), const Color(0xFFC8E6C9), const Color(0xFFBBDEFB),
     const Color(0xFFFFE082), const Color(0xFFD1C4E9),
@@ -1369,24 +1381,36 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
     if (widget.existingMemo != null) {
       _text.text = widget.existingMemo!.content;
       _selectedColor = widget.existingMemo!.colorIndex;
+      _imagePath = widget.existingMemo!.imagePath;
     }
   }
 
+  Future<void> _pickImage() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85);
+    if (picked == null) return;
+    final dir = await getApplicationDocumentsDirectory();
+    final lettersDir = Directory('${dir.path}/letters');
+    await lettersDir.create(recursive: true);
+    final targetPath = '${lettersDir.path}/memo_${Uuid().v4()}.jpg';
+    await File(picked.path).copy(targetPath);
+    if (mounted) setState(() => _imagePath = targetPath);
+  }
+
   Future<void> _save() async {
-    if (_text.text.trim().isEmpty) return;
+    if (_text.text.trim().isEmpty && _imagePath == null) return;
     
     if (widget.existingMemo != null) {
       final updatedMemo = Memo(
         id: widget.existingMemo!.id, content: _text.text.trim(),
         createdAt: widget.existingMemo!.createdAt, colorIndex: _selectedColor,
-        isArchived: widget.existingMemo!.isArchived, 
+        isArchived: widget.existingMemo!.isArchived, imagePath: _imagePath,
       );
       await DB.updateMemo(updatedMemo);
     } else {
       final newMemo = Memo(
         id: Uuid().v4(), content: _text.text.trim(), 
         createdAt: DateTime.now().millisecondsSinceEpoch, colorIndex: _selectedColor,
-        isArchived: 0, 
+        isArchived: 0, imagePath: _imagePath,
       );
       await DB.insertMemo(newMemo);
     }
@@ -1399,22 +1423,22 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
     final isEditing = widget.existingMemo != null;
     return Scaffold(
       appBar: AppBar(title: Text(isEditing ? '修改记录' : '新记录', style: TextStyle(color: inkColor))),
-      body: Padding(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
             TextField(
-              controller: _text, 
-              maxLines: 8, 
-              style: TextStyle(color: inkColor),
-              decoration: InputDecoration(
-                hintText: '记下此刻的心情...', 
-                hintStyle: const TextStyle(color: Colors.grey),
-                border: const OutlineInputBorder(),
-                filled: true,
-                fillColor: paperColor,
-              )
+              controller: _text, maxLines: 8, style: TextStyle(color: inkColor),
+              decoration: InputDecoration(hintText: '记下此刻的心情...', hintStyle: const TextStyle(color: Colors.grey), border: const OutlineInputBorder(), filled: true, fillColor: paperColor)
             ),
+            const SizedBox(height: 16),
+            if (_imagePath != null)
+              Stack(
+                children: [
+                  ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(File(_imagePath!), width: double.infinity, height: 180, fit: BoxFit.cover)),
+                  Positioned(right: 8, top: 8, child: CircleAvatar(backgroundColor: Colors.black54, child: IconButton(icon: const Icon(Icons.close, color: Colors.white, size: 20), onPressed: () => setState(() => _imagePath = null)))),
+                ],
+              ),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -1422,17 +1446,19 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
                 ...List.generate(colors.length, (index) {
                   return GestureDetector(
                     onTap: () => setState(() => _selectedColor = index),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      width: 30, height: 30,
-                      decoration: BoxDecoration(color: colors[index], shape: BoxShape.circle, border: _selectedColor == index ? Border.all(color: inkColor, width: 2) : null),
-                    ),
+                    child: Container(margin: const EdgeInsets.symmetric(horizontal: 4), width: 30, height: 30, decoration: BoxDecoration(color: colors[index], shape: BoxShape.circle, border: _selectedColor == index ? Border.all(color: inkColor, width: 2) : null)),
                   );
                 }),
               ],
             ),
-            const Spacer(),
-            SizedBox(width: double.infinity, height: 50, child: FilledButton(onPressed: _save, child: Text(isEditing ? '保存修改' : '保存记录'))),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                OutlinedButton.icon(onPressed: _pickImage, icon: Icon(Icons.photo, color: inkColor), label: Text('添加照片', style: TextStyle(color: inkColor))),
+                const Spacer(),
+                FilledButton(onPressed: _save, child: Text(isEditing ? '保存修改' : '保存记录')),
+              ],
+            ),
           ],
         ),
       ),
@@ -1440,7 +1466,7 @@ class _ComposeMemoPageState extends State<ComposeMemoPage> {
   }
 }
 
-// ================= 字卡库页面 =================
+// ================= 字卡库页面（带搜索与剪贴板导入导出） =================
 class CardBankPage extends StatefulWidget {
   const CardBankPage({super.key});
   @override
@@ -1452,6 +1478,8 @@ class _CardBankPageState extends State<CardBankPage> {
   bool _loading = true;
   bool _isSelectionMode = false;
   final Set<String> _selectedIds = {};
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -1495,6 +1523,28 @@ class _CardBankPageState extends State<CardBankPage> {
     );
   }
 
+  Future<void> _exportCards() async {
+    final allText = _cards.map((e) => e.content).join('\n');
+    await Clipboard.setData(ClipboardData(text: allText));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('字卡已全部复制到剪贴板，请去微信/备忘录粘贴保存！')));
+    }
+  }
+
+  Future<void> _importFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (data == null || data.text == null || data.text!.trim().isEmpty) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('剪贴板是空的哦')));
+      return;
+    }
+    final lines = data.text!.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    for (var line in lines) {
+      await DB.insertWordCard(WordCard(id: Uuid().v4(), content: line));
+    }
+    _load();
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('成功导入了 ${lines.length} 条字卡！')));
+  }
+
   void _showEditDialog(WordCard card) {
     final controller = TextEditingController(text: card.content);
     showDialog(
@@ -1503,8 +1553,7 @@ class _CardBankPageState extends State<CardBankPage> {
         backgroundColor: paperColor,
         title: Text('编辑字卡', style: TextStyle(color: inkColor)),
         content: TextField(
-          controller: controller, 
-          maxLines: 3, 
+          controller: controller, maxLines: 3,
           style: TextStyle(color: inkColor),
           decoration: const InputDecoration(border: OutlineInputBorder())
         ),
@@ -1548,6 +1597,8 @@ class _CardBankPageState extends State<CardBankPage> {
 
   @override
   Widget build(BuildContext context) {
+    final displayCards = _cards.where((c) => c.content.contains(_searchQuery)).toList();
+
     return Scaffold(
       appBar: AppBar(
         title: Text(_isSelectionMode ? '已选 ${_selectedIds.length} 项' : '我的专属字卡库', style: TextStyle(color: inkColor)),
@@ -1558,58 +1609,52 @@ class _CardBankPageState extends State<CardBankPage> {
           if (_isSelectionMode) ...[
             IconButton(icon: Icon(Icons.select_all, color: inkColor), onPressed: () {
               setState(() {
-                if (_selectedIds.length == _cards.length) _selectedIds.clear();
-                else _selectedIds.addAll(_cards.map((e) => e.id));
+                if (_selectedIds.length == displayCards.length) _selectedIds.clear();
+                else _selectedIds.addAll(displayCards.map((e) => e.id));
               });
             }),
             IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: _deleteSelected),
           ] else ...[
-            IconButton(icon: Icon(Icons.playlist_add, color: inkColor), onPressed: _showBatchAddDialog),
+            IconButton(icon: Icon(Icons.download, color: inkColor), tooltip: '导出到剪贴板', onPressed: _exportCards),
+            IconButton(icon: Icon(Icons.upload, color: inkColor), tooltip: '从剪贴板导入', onPressed: _importFromClipboard),
+            IconButton(icon: Icon(Icons.playlist_add, color: inkColor), tooltip: '手动批量添加', onPressed: _showBatchAddDialog),
           ]
         ],
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    style: TextStyle(color: inkColor),
-                    decoration: InputDecoration(
-                      hintText: '输入单条字卡...', 
-                      hintStyle: const TextStyle(color: Colors.grey),
-                      border: const OutlineInputBorder(), 
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      filled: true,
-                      fillColor: paperColor,
-                    ),
-                    onSubmitted: (value) async {
-                      if (value.trim().isNotEmpty) {
-                        await DB.insertWordCard(WordCard(id: Uuid().v4(), content: value.trim()));
-                        FocusScope.of(context).requestFocus(FocusNode());
-                        _load();
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                FilledButton(onPressed: () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('输入后直接按回车键添加即可'))), child: const Text('添加')),
-              ],
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: TextField(
+              controller: _searchController,
+              style: TextStyle(color: inkColor),
+              decoration: InputDecoration(
+                hintText: '搜索字卡内容...', 
+                hintStyle: const TextStyle(color: Colors.grey),
+                prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                border: const OutlineInputBorder(), 
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                filled: true,
+                fillColor: paperColor,
+              ),
+              onChanged: (val) {
+                setState(() {
+                  _searchQuery = val.trim();
+                });
+              },
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 4),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _cards.isEmpty
-                    ? Center(child: Text('还没有字卡，写几条试试吧～', style: TextStyle(color: inkColor)))
+                : displayCards.isEmpty
+                    ? Center(child: Text(_searchQuery.isEmpty ? '还没有字卡，写几条试试吧～' : '没有找到匹配的字卡', style: TextStyle(color: inkColor)))
                     : ListView.builder(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemCount: _cards.length,
+                        itemCount: displayCards.length,
                         itemBuilder: (context, index) {
-                          final card = _cards[index];
+                          final card = displayCards[index];
                           final isSelected = _selectedIds.contains(card.id);
                           return Card(
                             color: isSelected ? accentColor.withOpacity(0.3) : paperColor,
@@ -1779,8 +1824,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text('选择界面主题', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: inkColor)),
                   const SizedBox(height: 20),
                   Wrap(
-                    spacing: 20,
-                    runSpacing: 20,
+                    spacing: 20, runSpacing: 20,
                     children: List.generate(appThemes.length, (index) {
                       final theme = appThemes[index];
                       final isSelected = currentTheme == index;
@@ -1795,22 +1839,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             Container(
                               width: 60, height: 60,
                               decoration: BoxDecoration(
-                                color: theme['bg'],
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: isSelected ? theme['accent'] : Colors.transparent,
-                                  width: 3,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 6, offset: const Offset(0, 3))
-                                ]
+                                color: theme['bg'], shape: BoxShape.circle,
+                                border: Border.all(color: isSelected ? theme['accent'] : Colors.transparent, width: 3),
+                                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 6, offset: const Offset(0, 3))]
                               ),
-                              child: Center(
-                                child: Container(
-                                  width: 20, height: 20,
-                                  decoration: BoxDecoration(color: theme['accent'], shape: BoxShape.circle),
-                                ),
-                              ),
+                              child: Center(child: Container(width: 20, height: 20, decoration: BoxDecoration(color: theme['accent'], shape: BoxShape.circle))),
                             ),
                             const SizedBox(height: 8),
                             Text(theme['name'], style: TextStyle(fontSize: 12, color: inkColor, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
@@ -1842,10 +1875,7 @@ class _SettingsPageState extends State<SettingsPage> {
             Text(_hasPassword ? '请输入当前密码以关闭：' : '请输入4位数字密码：', style: TextStyle(color: inkColor)),
             const SizedBox(height: 10),
             TextField(
-              controller: pwdController,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: 6,
+              controller: pwdController, keyboardType: TextInputType.number, obscureText: true, maxLength: 6,
               style: TextStyle(color: inkColor),
               decoration: const InputDecoration(hintText: '••••', counterText: ''),
             ),
@@ -1902,11 +1932,7 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: Icon(Icons.security, color: accentColor),
               title: Text('隐私安全密码锁', style: TextStyle(color: inkColor)),
               subtitle: Text(_hasPassword ? '已开启，保护你的秘密花园' : '未开启', style: const TextStyle(color: Colors.grey)),
-              trailing: Switch(
-                value: _hasPassword,
-                activeColor: accentColor,
-                onChanged: (val) => _showSecurityDialog(),
-              ),
+              trailing: Switch(value: _hasPassword, activeColor: accentColor, onChanged: (val) => _showSecurityDialog()),
             ),
           ),
           const SizedBox(height: 16),
@@ -1932,10 +1958,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ValueListenableBuilder<double>(
                     valueListenable: fontScaleNotifier,
                     builder: (context, scale, child) {
-                      return Slider(
-                        value: scale, min: 0.8, max: 1.6, activeColor: accentColor,
-                        onChanged: (val) => fontScaleNotifier.value = val,
-                      );
+                      return Slider(value: scale, min: 0.8, max: 1.6, activeColor: accentColor, onChanged: (val) => fontScaleNotifier.value = val);
                     }
                   ),
                 ],
@@ -1968,55 +1991,19 @@ class _SettingsPageState extends State<SettingsPage> {
           Text('✉️ 对方的专属称呼', style: TextStyle(fontWeight: FontWeight.bold, color: inkColor)),
           const SizedBox(height: 10),
           TextField(
-            controller: _partnerNameController,
-            style: TextStyle(color: inkColor),
-            decoration: InputDecoration(
-              labelText: '信头和落款显示的名字', 
-              hintText: '例如：夏以昼', 
-              border: const OutlineInputBorder(),
-              filled: true,
-              fillColor: paperColor,
-              labelStyle: TextStyle(color: inkColor),
-            ),
+            controller: _partnerNameController, style: TextStyle(color: inkColor),
+            decoration: InputDecoration(labelText: '信头和落款显示的名字', hintText: '例如：夏以昼', border: const OutlineInputBorder(), filled: true, fillColor: paperColor, labelStyle: TextStyle(color: inkColor)),
           ),
           const SizedBox(height: 20),
           Text('⏱ 回信时间设置（单位：分钟）', style: TextStyle(fontWeight: FontWeight.bold, color: inkColor)),
           const SizedBox(height: 10),
-          TextField(
-            controller: _minController, 
-            keyboardType: TextInputType.number, 
-            style: TextStyle(color: inkColor),
-            decoration: InputDecoration(
-              labelText: '最少等待时间', 
-              border: const OutlineInputBorder(),
-              filled: true,
-              fillColor: paperColor,
-              labelStyle: TextStyle(color: inkColor),
-            )
-          ),
+          TextField(controller: _minController, keyboardType: TextInputType.number, style: TextStyle(color: inkColor), decoration: InputDecoration(labelText: '最少等待时间', border: const OutlineInputBorder(), filled: true, fillColor: paperColor, labelStyle: TextStyle(color: inkColor))),
           const SizedBox(height: 16),
-          TextField(
-            controller: _maxController, 
-            keyboardType: TextInputType.number, 
-            style: TextStyle(color: inkColor),
-            decoration: InputDecoration(
-              labelText: '最多等待时间', 
-              border: const OutlineInputBorder(),
-              filled: true,
-              fillColor: paperColor,
-              labelStyle: TextStyle(color: inkColor),
-            )
-          ),
+          TextField(controller: _maxController, keyboardType: TextInputType.number, style: TextStyle(color: inkColor), decoration: InputDecoration(labelText: '最多等待时间', border: const OutlineInputBorder(), filled: true, fillColor: paperColor, labelStyle: TextStyle(color: inkColor))),
           const SizedBox(height: 24),
           SizedBox(width: double.infinity, child: FilledButton(onPressed: _saveSettings, child: const Text('保存基本设置'))),
           const SizedBox(height: 40),
-          const Center(
-            child: Text(
-              '⚠️ 密码和数据仅保存在本机，忘记密码将无法找回，请谨慎设置。',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
-              textAlign: TextAlign.center,
-            ),
-          )
+          const Center(child: Text('⚠️ 密码和数据仅保存在本机，忘记密码将无法找回，请谨慎设置。', style: TextStyle(fontSize: 12, color: Colors.grey), textAlign: TextAlign.center)),
         ],
       ),
     );
@@ -2039,18 +2026,13 @@ class _MoodCalendarScreenState extends State<MoodCalendarScreen> {
       appBar: AppBar(title: Text('心情日历', style: TextStyle(color: inkColor))),
       body: GridView.builder(
         padding: const EdgeInsets.all(16),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 4, crossAxisSpacing: 10, mainAxisSpacing: 10,
-        ),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4, crossAxisSpacing: 10, mainAxisSpacing: 10),
         itemCount: 30,
         itemBuilder: (context, index) {
           return GestureDetector(
             onTap: () => _showEmojiPicker(index),
             child: Container(
-              decoration: BoxDecoration(
-                color: paperColor, borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: inkColor.withOpacity(0.1)),
-              ),
+              decoration: BoxDecoration(color: paperColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: inkColor.withOpacity(0.1))),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -2074,10 +2056,7 @@ class _MoodCalendarScreenState extends State<MoodCalendarScreen> {
         padding: const EdgeInsets.all(20),
         child: Wrap(
           spacing: 20, runSpacing: 20,
-          children: emojis.map((e) => GestureDetector(
-            onTap: () { Navigator.pop(context); }, 
-            child: Text(e, style: const TextStyle(fontSize: 40)),
-          )).toList(),
+          children: emojis.map((e) => GestureDetector(onTap: () { Navigator.pop(context); }, child: Text(e, style: const TextStyle(fontSize: 40)))).toList(),
         ),
       ),
     );
@@ -2115,6 +2094,7 @@ class BackupHelper {
         final zipPath = '${dir.path}/wind_letter_backup.zip';
         final zipFile = File(zipPath);
         await zipFile.writeAsBytes(zipData);
+        
         await SharePlus.instance.share(
           ShareParams(
             files: [XFile(zipPath)],
